@@ -4,3 +4,6 @@ dist
 .DS_Store
 *.log
 release
+
+# 临时冒烟脚本与截图
+tools/_*
