@@ -6,6 +6,8 @@ import { ImageRenderer } from '@renderer/lib/image-renderer'
 import { InkEngine } from '@renderer/lib/ink-engine'
 import { setStageMetrics, useAppStore } from '@renderer/store/use-app-store'
 import { useCameraStore } from '@renderer/store/use-camera-store'
+import { usePerfStore } from '@renderer/store/use-perf-store'
+import { effectiveDpr } from '@shared/perf'
 
 interface Size {
   w: number
@@ -45,18 +47,34 @@ export function StageView(): JSX.Element {
   const rotation = useAppStore((state) => state.rotation)
   const tool = useAppStore((state) => state.tool)
   const frameWidth = useCameraStore((state) => state.frameWidth)
+  const perf = usePerfStore((state) => state.perf)
 
   useEffect(() => {
     setStageMetrics(
       () => ({ w: viewportRef.current.w, h: viewportRef.current.h }),
       () => imageSizeRef.current
     )
-    if (committedRef.current && liveRef.current) {
-      const engine = new InkEngine()
-      engine.setSurface(committedRef.current, liveRef.current)
-      engineRef.current = engine
-    }
+    return undefined
   }, [])
+
+  // 画布上下文一旦创建就不能改属性：低延迟模式切换时整层重建，再按已有笔迹重绘
+  useEffect(() => {
+    if (!committedRef.current || !liveRef.current) return undefined
+    const engine = new InkEngine()
+    engine.setSurface(committedRef.current, liveRef.current, perf.inkSurface)
+    engine.setSmoothing(perf.smoothing)
+    engineRef.current = engine
+    const app = useAppStore.getState()
+    engine.redraw(app.currentStrokes())
+    inkStateRef.current = { ...inkStateRef.current, version: -1 }
+    return () => {
+      engineRef.current = null
+    }
+  }, [perf.inkSurface])
+
+  useEffect(() => {
+    engineRef.current?.setSmoothing(perf.smoothing)
+  }, [perf.smoothing])
 
   // 橡皮擦范围圈：直接跟随原始指针事件定位，不与 React 渲染耦合
   useEffect(() => {
@@ -153,8 +171,10 @@ export function StageView(): JSX.Element {
       }
       const renderer = rendererRef.current
       const app = useAppStore.getState()
+      // 主循环只注册一次，性能开关一律现取，避免闭包拿到旧配置
+      const perfNow = usePerfStore.getState().perf
       const viewport = viewportRef.current
-      const dpr = window.devicePixelRatio || 1
+      const dpr = effectiveDpr(window.devicePixelRatio || 1, perfNow.renderScaleCap)
       const raw = resolveImageSize()
       // 旋转 90/270 时画面显示尺寸宽高互换，视图数学一律用“显示尺寸”
       const image = orientedSize(raw.w, raw.h, app.rotation)
@@ -167,7 +187,9 @@ export function StageView(): JSX.Element {
       const source: TexImageSource | null = app.photo?.bitmap ?? app.frozen ?? app.videoEl ?? null
       const ready = Boolean(app.photo ?? app.frozen) || (app.videoEl?.readyState ?? 0) >= 2
       if (source && ready) {
-        if (uploadNeededRef.current || videoDirtyRef.current) {
+        // 「书写时让路」档：正在落笔就不搬视频帧，GPU 全给笔迹
+        const holdVideo = perfNow.suspendVideoDuringInk && app.inking && !app.photo && !app.frozen
+        if (!holdVideo && (uploadNeededRef.current || videoDirtyRef.current)) {
           try {
             renderer.upload(source)
             uploadNeededRef.current = false
@@ -219,10 +241,15 @@ export function StageView(): JSX.Element {
     >
       <canvas ref={glCanvasRef} className="absolute inset-0 h-full w-full" />
       <canvas
+        key={`committed-${perf.inkSurface}`}
         ref={committedRef}
         className="pointer-events-none absolute inset-0 h-full w-full"
       />
-      <canvas ref={liveRef} className="pointer-events-none absolute inset-0 h-full w-full" />
+      <canvas
+        key={`live-${perf.inkSurface}`}
+        ref={liveRef}
+        className="pointer-events-none absolute inset-0 h-full w-full"
+      />
       <div
         ref={eraserRingRef}
         className="pointer-events-none absolute left-0 top-0 rounded-full transition-opacity duration-150"

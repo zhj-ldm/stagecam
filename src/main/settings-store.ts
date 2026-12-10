@@ -4,6 +4,7 @@ import path from 'node:path'
 import { app } from 'electron'
 
 import type { AppSettings } from '@shared/types'
+import { normalizePerf, PERF_DEFAULTS } from '@shared/perf'
 
 const SETTINGS_FILE = 'settings.json'
 
@@ -15,7 +16,8 @@ const DEFAULTS = (): AppSettings => ({
   penWidth: 4,
   eraserWidth: 28,
   rotation: 0,
-  uiMode: 'sped'
+  uiMode: 'sped',
+  perf: { ...PERF_DEFAULTS }
 })
 
 let cached: AppSettings | null = null
@@ -29,7 +31,9 @@ async function readFromDisk(): Promise<AppSettings> {
     const raw = await fs.readFile(settingsPath(), 'utf8')
     const parsed = JSON.parse(raw) as Partial<AppSettings>
     // 与默认值合并，避免旧版本配置缺字段导致运行时报错
-    return { ...DEFAULTS(), ...parsed }
+    const merged = { ...DEFAULTS(), ...parsed }
+    merged.perf = normalizePerf(parsed.perf)
+    return merged
   } catch {
     return DEFAULTS()
   }
@@ -51,6 +55,7 @@ export async function patchSettings(patch: Partial<AppSettings>): Promise<AppSet
   if (!next.galleryDir) next.galleryDir = DEFAULTS().galleryDir
   if (![0, 90, 180, 270].includes(next.rotation)) next.rotation = 0
   if (next.uiMode !== 'normal' && next.uiMode !== 'sped') next.uiMode = 'sped'
+  next.perf = normalizePerf(next.perf)
   await writeToDisk(next)
   cached = next
   return next

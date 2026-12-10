@@ -23,6 +23,8 @@ interface AppState {
   rotation: Rotation
   /** 界面模式：特供模式只留旋转/锁定/拍照/退出，且固定在浏览（不可批注） */
   uiMode: UiMode
+  /** 是否正在书写（只在一笔开始/结束时翻转，不参与逐点更新） */
+  inking: boolean
 
   videoEl: HTMLVideoElement | null
   frozen: ImageBitmap | null
@@ -41,6 +43,7 @@ interface AppState {
   setRotation: (rotation: Rotation) => void
   setUiMode: (uiMode: UiMode) => void
   setVideoEl: (el: HTMLVideoElement | null) => void
+  setInking: (inking: boolean) => void
 
   freeze: () => Promise<void>
   unfreeze: () => void
@@ -70,6 +73,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   eraserWidth: 32,
   rotation: 0,
   uiMode: 'sped',
+  inking: false,
 
   videoEl: null,
   frozen: null,
@@ -117,6 +121,11 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   setVideoEl: (videoEl) => set({ videoEl }),
+
+  setInking: (inking) => {
+    if (get().inking === inking) return
+    set({ inking })
+  },
 
   freeze: async () => {
     const { videoEl, photo } = get()

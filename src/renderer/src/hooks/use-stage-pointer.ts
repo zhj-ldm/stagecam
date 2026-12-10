@@ -11,6 +11,7 @@ import { createStroke } from '@renderer/lib/ink'
 import type { InkEngine } from '@renderer/lib/ink-engine'
 import { PinchTracker, midOf, spanOf, type Point } from '@renderer/lib/pinch'
 import { useAppStore } from '@renderer/store/use-app-store'
+import { getPerf } from '@renderer/store/use-perf-store'
 
 type Gesture = 'none' | 'draw' | 'pan' | 'pinch'
 
@@ -44,6 +45,18 @@ export function useStagePointer(
   const startPoint = useRef<Point>({ x: 0, y: 0 })
   const drifted = useRef(false)
   const lastTap = useRef({ time: 0, x: 0, y: 0 })
+  /** 「攒到下帧」档的待画点，以及已排队的帧回调 */
+  const pending = useRef<Array<{ u: number; v: number }>>([])
+  const flushHandle = useRef(0)
+
+  const flushPending = useCallback((): void => {
+    flushHandle.current = 0
+    const batch = pending.current
+    pending.current = []
+    const engine = inkRef.current
+    if (!engine || batch.length === 0) return
+    for (const point of batch) engine.extend(point)
+  }, [inkRef])
 
   const rebasePinch = useCallback((): void => {
     const pair = [...pointers.current.values()]
@@ -60,14 +73,17 @@ export function useStagePointer(
       const width = app.tool === 'eraser' ? app.eraserWidth : app.penWidth
       const { u, v } = toImage(rect, x, y, app.rotation)
       engine.begin(createStroke(app.tool, app.penColor, width, { u, v }))
+      app.setInking(true)
       drawPointerId.current = null
     },
     [inkRef]
   )
 
   const endStroke = useCallback((): void => {
+    const app = useAppStore.getState()
     const stroke = inkRef.current?.end() ?? null
-    if (stroke && stroke.points.length >= 1) useAppStore.getState().commitStroke(stroke)
+    if (stroke && stroke.points.length >= 1) app.commitStroke(stroke)
+    app.setInking(false)
     drawPointerId.current = null
   }, [inkRef])
 
@@ -75,6 +91,22 @@ export function useStagePointer(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       const rect = getRect()
       if (!rect) return
+
+      // 边缘防误触：靠边一圈的触摸直接丢弃（衣袖/手掌/系统边缘手势都从这儿来）
+      const perf = getPerf()
+      if (perf.edgeGuard > 0 && event.pointerType === 'touch') {
+        const box = containerRef.current?.getBoundingClientRect()
+        if (box) {
+          const m = perf.edgeGuard
+          const nearEdge =
+            event.clientX - box.left < m ||
+            box.right - event.clientX < m ||
+            event.clientY - box.top < m ||
+            box.bottom - event.clientY < m
+          if (nearEdge) return
+        }
+      }
+
       containerRef.current?.setPointerCapture(event.pointerId)
       pointers.current.set(event.pointerId, { x: event.clientX, y: event.clientY })
       const app = useAppStore.getState()
@@ -122,16 +154,39 @@ export function useStagePointer(
       const engine = inkRef.current
       if (!rect || !engine) return
       rawSupported.current = true
-      const samples = event.getCoalescedEvents ? event.getCoalescedEvents() : [event]
+      const perf = getPerf()
+      const rotation = useAppStore.getState().rotation
+      const all = event.getCoalescedEvents ? event.getCoalescedEvents() : [event]
+      // 「只画最后一点」档：丢掉帧内的中间采样，省掉大部分描边调用
+      const samples = perf.coalesce === 'last' && all.length > 1 ? [all[all.length - 1]] : all
+
+      if (perf.inkDispatch === 'frame') {
+        for (const sample of samples) {
+          const { u, v } = toImage(rect, sample.clientX, sample.clientY, rotation)
+          pending.current.push({ u, v })
+        }
+        if (!flushHandle.current) {
+          flushHandle.current = requestAnimationFrame(flushPending)
+        }
+        return
+      }
+
       for (const sample of samples) {
-        const { u, v } = toImage(rect, sample.clientX, sample.clientY, useAppStore.getState().rotation)
+        const { u, v } = toImage(rect, sample.clientX, sample.clientY, rotation)
         engine.extend({ u, v })
       }
     }
 
     el.addEventListener('pointerrawupdate', handleRaw as EventListener)
-    return () => el.removeEventListener('pointerrawupdate', handleRaw as EventListener)
-  }, [containerRef, getRect, inkRef])
+    return () => {
+      el.removeEventListener('pointerrawupdate', handleRaw as EventListener)
+      if (flushHandle.current) {
+        cancelAnimationFrame(flushHandle.current)
+        flushHandle.current = 0
+      }
+      pending.current = []
+    }
+  }, [containerRef, flushPending, getRect, inkRef])
 
   const onPointerMove = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
@@ -144,11 +199,22 @@ export function useStagePointer(
       if (gesture.current === 'draw') {
         // 已经有 pointerrawupdate 时不再重复落笔，避免笔迹被画两遍
         if (rawSupported.current) return
+        const perf = getPerf()
         const native = event.nativeEvent
-        const samples = native.getCoalescedEvents ? native.getCoalescedEvents() : [native]
-        for (const sample of samples) {
-          const { u, v } = toImage(rect, sample.clientX, sample.clientY, app.rotation)
-          inkRef.current?.extend({ u, v })
+        const all = native.getCoalescedEvents ? native.getCoalescedEvents() : [native]
+        const samples = perf.coalesce === 'last' && all.length > 1 ? [all[all.length - 1]] : all
+
+        if (perf.inkDispatch === 'frame') {
+          for (const sample of samples) {
+            const { u, v } = toImage(rect, sample.clientX, sample.clientY, app.rotation)
+            pending.current.push({ u, v })
+          }
+          if (!flushHandle.current) flushHandle.current = requestAnimationFrame(flushPending)
+        } else {
+          for (const sample of samples) {
+            const { u, v } = toImage(rect, sample.clientX, sample.clientY, app.rotation)
+            inkRef.current?.extend({ u, v })
+          }
         }
         tracked.x = event.clientX
         tracked.y = event.clientY
@@ -198,14 +264,18 @@ export function useStagePointer(
         return
       }
     },
-    [getRect, inkRef]
+    [flushPending, getRect, inkRef]
   )
 
   const onPointerUp = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
       const app = useAppStore.getState()
       const wasDrawing = gesture.current === 'draw'
-      if (wasDrawing) endStroke()
+      if (wasDrawing) {
+        // 收笔前把还没画的尾巴补上，否则「攒帧」档会丢最后几个点
+        flushPending()
+        endStroke()
+      }
 
       pointers.current.delete(event.pointerId)
       containerRef.current?.releasePointerCapture?.(event.pointerId)
@@ -236,12 +306,15 @@ export function useStagePointer(
         startPoint.current = { ...remaining }
       }
     },
-    [containerRef, endStroke]
+    [containerRef, endStroke, flushPending]
   )
 
   const onPointerCancel = useCallback(
     (event: ReactPointerEvent<HTMLDivElement>) => {
-      if (gesture.current === 'draw' && event.pointerId === drawPointerId.current) endStroke()
+      if (gesture.current === 'draw' && event.pointerId === drawPointerId.current) {
+        flushPending()
+        endStroke()
+      }
       pointers.current.delete(event.pointerId)
       containerRef.current?.releasePointerCapture?.(event.pointerId)
       pinch.current.reset(0)
@@ -260,7 +333,7 @@ export function useStagePointer(
       }
       gesture.current = 'none'
     },
-    [containerRef, endStroke, rebasePinch]
+    [containerRef, endStroke, flushPending, rebasePinch]
   )
 
   // React 的 wheel 监听是 passive 的，阻止不了触控板捏合触发页面缩放

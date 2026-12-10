@@ -5,11 +5,13 @@ import { SettingsSheet } from '@renderer/components/settings/SettingsSheet'
 import { GallerySidebar } from '@renderer/components/sidebar/GallerySidebar'
 import { StageView } from '@renderer/components/StageView'
 import { StatusOverlay } from '@renderer/components/StatusOverlay'
+import { TouchHud } from '@renderer/components/TouchHud'
 import { WindowControls } from '@renderer/components/WindowControls'
 import { useCamera } from '@renderer/hooks/use-camera'
 import { useAppStore } from '@renderer/store/use-app-store'
 import { useCameraStore } from '@renderer/store/use-camera-store'
 import { useGalleryStore } from '@renderer/store/use-gallery-store'
+import { usePerfStore } from '@renderer/store/use-perf-store'
 import type { Rotation } from '@renderer/lib/geometry'
 import type { UiMode } from '@shared/types'
 
@@ -29,6 +31,8 @@ function App(): JSX.Element {
       uiMode: (settings.uiMode === 'normal' ? 'normal' : 'sped') as UiMode,
       mode: settings.uiMode === 'normal' ? useAppStore.getState().mode : 'browse'
     })
+    // 性能开关随设置一起恢复，所有绘制路径都从这里取值
+    usePerfStore.getState().setPerf(settings.perf)
     useAppStore.getState().setVideoEl(videoRef.current)
     await start(settings.deviceId)
     // 记忆的设备可能已拔掉：失败则回落到自动选择，保证打开即出图
@@ -92,6 +96,7 @@ function App(): JSX.Element {
       />
 
       <StageView />
+      <TouchHud />
       <WindowControls />
       <StatusOverlay onRetry={() => void start(null)} />
       <Dock />

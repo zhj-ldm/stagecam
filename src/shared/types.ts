@@ -3,6 +3,10 @@
  * 任何跨 IPC 传递的结构都必须先在这里定义，禁止两端各自造一份。
  */
 
+import type { PerfSettings } from './perf'
+
+export type { PerfSettings } from './perf'
+
 export interface GalleryItem {
   id: string
   fileName: string
@@ -30,6 +34,8 @@ export interface AppSettings {
    * - sped：特供（配合讯飞自带画笔的教室场景，只保留旋转/锁定/拍照/退出）
    */
   uiMode: UiMode
+  /** 触摸/性能实验开关：用于在大屏上逐项定位书写延迟，默认值等价于“现状” */
+  perf: PerfSettings
 }
 
 export type UiMode = 'normal' | 'sped'
